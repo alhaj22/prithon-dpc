@@ -58,37 +58,56 @@ object AppUpdateManager {
             try {
                 val prefs = context.getSharedPreferences("prithon_customer_prefs", Context.MODE_PRIVATE)
                 val customServer = prefs.getString("server_url", null)
-                val serverBase = if (!customServer.isNullOrEmpty()) {
-                    customServer.trimEnd('/')
-                } else {
-                    MdmForegroundService.DEFAULT_SERVER_URL
+
+                // Candidate endpoints to probe in order of priority:
+                val candidateBases = mutableListOf<String>()
+                if (!customServer.isNullOrEmpty()) {
+                    candidateBases.add(customServer.trimEnd('/'))
                 }
-                val updateEndpoint = "$serverBase/api/app-version"
-                val url = URL(updateEndpoint)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    requestMethod = "GET"
+                candidateBases.add(MdmForegroundService.DEFAULT_SERVER_URL.trimEnd('/'))
+                candidateBases.add(MdmForegroundService.CLOUD_SERVER_URL.trimEnd('/'))
+                candidateBases.add(MdmForegroundService.LOCAL_WIFI_SERVER_URL.trimEnd('/'))
+                candidateBases.add(MdmForegroundService.USB_LOCAL_SERVER_URL.trimEnd('/'))
+
+                val distinctBases = candidateBases.distinct()
+
+                for (serverBase in distinctBases) {
+                    try {
+                        val updateEndpoint = "$serverBase/api/app-version"
+                        val url = URL(updateEndpoint)
+                        val conn = (url.openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 4000
+                            readTimeout = 4000
+                            requestMethod = "GET"
+                        }
+
+                        if (conn.responseCode == 200) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val json = JSONObject(body)
+                            val remoteVersionCode = json.optInt("versionCode", 1)
+                            val remoteVersionName = json.optString("versionName", "1.0.0")
+                            var downloadUrl = json.optString("downloadUrl", "$serverBase/download/app-release.apk")
+                            if (downloadUrl.startsWith("/")) {
+                                downloadUrl = "$serverBase$downloadUrl"
+                            }
+                            val releaseNotes = json.optString("releaseNotes", "New security update available")
+
+                            val localVersion = getCurrentVersionCode(context)
+                            if (remoteVersionCode > localVersion) {
+                                val info = UpdateInfo(remoteVersionCode, remoteVersionName, downloadUrl, releaseNotes)
+                                mainHandler.post { onResult(info) }
+                                return@thread
+                            } else {
+                                // Reached valid server, app is truly up-to-date
+                                mainHandler.post { onResult(null) }
+                                return@thread
+                            }
+                        }
+                    } catch (netEx: Exception) {
+                        Log.w(TAG, "Failed checking update from $serverBase: ${netEx.message}. Trying next...")
+                    }
                 }
 
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val remoteVersionCode = json.optInt("versionCode", 1)
-                    val remoteVersionName = json.optString("versionName", "1.0.0")
-                    var downloadUrl = json.optString("downloadUrl", "$serverBase/download/app-release.apk")
-                    if (downloadUrl.startsWith("/")) {
-                        downloadUrl = "$serverBase$downloadUrl"
-                    }
-                    val releaseNotes = json.optString("releaseNotes", "New security update available")
-
-                    val localVersion = getCurrentVersionCode(context)
-                    if (remoteVersionCode > localVersion) {
-                        val info = UpdateInfo(remoteVersionCode, remoteVersionName, downloadUrl, releaseNotes)
-                        mainHandler.post { onResult(info) }
-                        return@thread
-                    }
-                }
                 mainHandler.post { onResult(null) }
             } catch (e: Exception) {
                 Log.w(TAG, "Update check failed: ${e.message}")
