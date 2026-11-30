@@ -41,7 +41,7 @@ data class DeviceIdentity(
 )
 
 enum class ServerPreset(val label: String, val subtitle: String, val url: String) {
-    CLOUD("Cloud Server", "Production Render Gateway", "https://prithon-mdm-backend.onrender.com"),
+    CLOUD("Cloud Server", "Production Render Gateway", "https://alhaj-mdm.onrender.com"),
     LOCAL_WIFI("Local Wi-Fi", "Retailer LAN Gateway", "http://192.168.1.3:4000"),
     USB_LOCAL("USB Loopback", "ADB Reverse Tunnel", "http://127.0.0.1:4000")
 }

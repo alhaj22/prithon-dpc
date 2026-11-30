@@ -56,7 +56,13 @@ object AppUpdateManager {
     fun checkForUpdate(context: Context, onResult: (UpdateInfo?) -> Unit) {
         thread {
             try {
-                val serverBase = MdmForegroundService.DEFAULT_SERVER_URL
+                val prefs = context.getSharedPreferences("prithon_customer_prefs", Context.MODE_PRIVATE)
+                val customServer = prefs.getString("server_url", null)
+                val serverBase = if (!customServer.isNullOrEmpty()) {
+                    customServer.trimEnd('/')
+                } else {
+                    MdmForegroundService.DEFAULT_SERVER_URL
+                }
                 val updateEndpoint = "$serverBase/api/app-version"
                 val url = URL(updateEndpoint)
                 val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -70,7 +76,10 @@ object AppUpdateManager {
                     val json = JSONObject(body)
                     val remoteVersionCode = json.optInt("versionCode", 1)
                     val remoteVersionName = json.optString("versionName", "1.0.0")
-                    val downloadUrl = json.optString("downloadUrl", "$serverBase/download/app-release.apk")
+                    var downloadUrl = json.optString("downloadUrl", "$serverBase/download/app-release.apk")
+                    if (downloadUrl.startsWith("/")) {
+                        downloadUrl = "$serverBase$downloadUrl"
+                    }
                     val releaseNotes = json.optString("releaseNotes", "New security update available")
 
                     val localVersion = getCurrentVersionCode(context)

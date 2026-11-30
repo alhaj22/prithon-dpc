@@ -9,6 +9,7 @@ lifecycle = "2.8.7"
 composeBom = "2024.10.00"
 navigationCompose = "2.8.3"
 socketIo = "2.1.0"
+zxing = "3.5.3"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -30,6 +31,7 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 socket-io-client = { group = "io.socket", name = "socket.io-client", version.ref = "socketIo" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

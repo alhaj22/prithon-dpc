@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +44,12 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Emergency
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Payment
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,28 +59,35 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.prithon.dpc.R
 import com.prithon.dpc.manager.DeviceLockManager
 import com.prithon.dpc.manager.DeviceStateManager
 import com.prithon.dpc.receivers.PrithonAdminReceiver
 import com.prithon.dpc.services.MdmForegroundService
-import com.prithon.dpc.ui.theme.PureWhite
 import com.prithon.dpc.ui.theme.PrithonDpcTheme
+import com.prithon.dpc.ui.theme.PureWhite
 import com.prithon.dpc.ui.theme.Red50
 import com.prithon.dpc.ui.theme.Red600
 import com.prithon.dpc.ui.theme.Red700
@@ -80,23 +95,28 @@ import com.prithon.dpc.ui.theme.Slate200
 import com.prithon.dpc.ui.theme.Slate50
 import com.prithon.dpc.ui.theme.Slate500
 import com.prithon.dpc.ui.theme.Slate900
+import com.prithon.dpc.util.QrCodeGenerator
 
+/**
+ * High-Security Strict Single-App Kiosk Lock Activity
+ * Features a high-urgency Crimson Red alert theme with live UPI QR payment,
+ * loan breakdown, retailer offline PIN recovery, and emergency 112 calling.
+ */
 class LockActivity : ComponentActivity() {
+
+    private lateinit var lockManager: DeviceLockManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var isUnlocked = false
 
     companion object {
         private const val TAG = "LockActivity"
-        private const val OFFLINE_MASTER_PIN = "998877"
+        const val OFFLINE_MASTER_PIN = "774899"
     }
-
-    private lateinit var lockManager: DeviceLockManager
-    private var isUnlocked = false
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val remoteUnlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == MdmForegroundService.ACTION_REMOTE_UNLOCK) {
-                Log.i(TAG, "Device Unlocked by Server Command.")
-                Toast.makeText(this@LockActivity, "Device Unlocked by Server", Toast.LENGTH_SHORT).show()
+                Log.i(TAG, "Remote UNLOCK broadcast received from Control Plane. Unlocking device.")
                 performUnlock()
             }
         }
@@ -106,62 +126,77 @@ class LockActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_CLOSE_SYSTEM_DIALOGS) {
                 val reason = intent.getStringExtra("reason")
-                Log.i(TAG, "Intercepted system dialog: $reason. Auto-dismissing Power / Global Dialogs!")
+                Log.w(TAG, "ACTION_CLOSE_SYSTEM_DIALOGS intercepted (reason=$reason). Re-asserting lock focus...")
                 if (!isUnlocked && isLockedState()) {
-                    dismissSystemDialogs()
-                    collapseStatusBar()
+                    mainHandler.postDelayed({
+                        if (!isUnlocked && isLockedState()) {
+                            dismissSystemDialogs()
+                            collapseStatusBar()
+                            val reassert = Intent(this@LockActivity, LockActivity::class.java).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                )
+                            }
+                            startActivity(reassert)
+                        }
+                    }, 50)
                 }
             }
         }
     }
 
     private fun isLockedState(): Boolean {
-        return DeviceLockManager.isKioskLocked || DeviceStateManager.isDeviceLocked(this)
+        val prefs = getSharedPreferences("prithon_customer_prefs", Context.MODE_PRIVATE)
+        return prefs.getString("device_status", "NORMAL") == "LOCKED" || DeviceLockManager.isKioskLocked
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lockManager = DeviceLockManager(this)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (!isLockedState()) {
+            finishAndRemoveTask()
+            return
         }
 
-        @Suppress("DEPRECATION")
         window.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                 WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                // Suppress back button completely while locked
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    Log.w(TAG, "Back button pressed while device is locked. Action suppressed.")
+                }
             }
-        })
+        )
 
-        lockManager = DeviceLockManager(this)
+        hideSystemBars()
         enforceDeviceOwnerLockTask()
 
         val prefs = getSharedPreferences("prithon_customer_prefs", Context.MODE_PRIVATE)
         val customerName = prefs.getString("customer_name", "") ?: ""
+        val customerPhone = prefs.getString("customer_phone", "") ?: ""
         val loanId = prefs.getString("loan_id", "") ?: ""
         val emiAmount = prefs.getString("emi_amount", "") ?: ""
         val tenantCode = prefs.getString("tenant_code", "") ?: ""
+        val supportPhone = prefs.getString("support_phone", "1800123456") ?: "1800123456"
 
         setContent {
             PrithonDpcTheme(darkStatusBar = true) {
-                LockScreenContent(
+                RedLockScreenContent(
                     customerName = customerName,
+                    customerPhone = customerPhone,
                     loanId = loanId,
                     emiAmount = emiAmount,
                     tenantCode = tenantCode,
+                    supportPhone = supportPhone,
                     onAttemptUnlock = { pin ->
                         if (pin.trim() == OFFLINE_MASTER_PIN) {
                             Toast.makeText(this, "Master PIN Accepted. Unlocking...", Toast.LENGTH_SHORT).show()
@@ -182,7 +217,8 @@ class LockActivity : ComponentActivity() {
                         startActivity(emergencyIntent)
                     },
                     onSupportCall = {
-                        val supportIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:1800123456")).apply {
+                        val telUri = if (supportPhone.isNotBlank()) "tel:$supportPhone" else "tel:1800123456"
+                        val supportIntent = Intent(Intent.ACTION_DIAL, Uri.parse(telUri)).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(supportIntent)
@@ -342,61 +378,114 @@ class LockActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Red Lock Screen UI (Urgent FinTech Lock Theme)
+ * Features an intense deep crimson and fiery red gradient, clear EMI payment QR,
+ * financial account breakdown, offline unlock PIN input, and 112 emergency calling.
+ */
 @Composable
-private fun LockScreenContent(
+private fun RedLockScreenContent(
     customerName: String,
+    customerPhone: String,
     loanId: String,
     emiAmount: String,
     tenantCode: String,
+    supportPhone: String,
     onAttemptUnlock: (String) -> Boolean,
     onEmergencyCall: () -> Unit,
     onSupportCall: () -> Unit
 ) {
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Generate UPI QR code for EMI settlement
+    LaunchedEffect(loanId, emiAmount, tenantCode) {
+        val upiAmount = emiAmount.filter { it.isDigit() || it == '.' }.ifBlank { "500" }
+        val upiVpa = "paytmqr2810050501011@paytm"
+        val upiPayload = "upi://pay?pa=$upiVpa&pn=Prithon%20Tech&am=$upiAmount&cu=INR&tn=EMI%20Loan%20$loanId"
+        qrBitmap = QrCodeGenerator.generateQrBitmap(upiPayload, 480)
+    }
+
+    val deepCrimson = Color(0xFF7F1D1D)
+    val vividRed = Color(0xFFDC2626)
+    val darkCard = Color(0xFF1E1014)
+    val cardBorder = Color(0xFF451A20)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Slate50)
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        deepCrimson,
+                        Color(0xFF991B1B),
+                        Color(0xFF450A0A),
+                        Color(0xFF1C0608)
+                    )
+                )
+            )
             .verticalScroll(rememberScrollState())
     ) {
-        // High-Contrast Alert Banner
+        // 1. High-Urgency Header Section
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Red700)
-                .padding(horizontal = 24.dp, vertical = 32.dp),
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Warning Emblem
                 Surface(
-                    color = PureWhite.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(18.dp)
+                    color = Color.White.copy(alpha = 0.15f),
+                    shape = CircleShape,
+                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.35f))
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = PureWhite,
+                        contentDescription = "Device Locked",
+                        tint = Color.White,
                         modifier = Modifier
                             .padding(14.dp)
-                            .size(36.dp)
+                            .size(38.dp)
                     )
                 }
+
                 Text(
                     text = stringResource(R.string.device_locked_title),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.5.sp
+                    ),
+                    color = Color.White
                 )
+
+                Surface(
+                    color = Color(0xFFB91C1C).copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))
+                ) {
+                    Text(
+                        text = "FINANCE EMI OVERDUE",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
                 Text(
                     text = stringResource(R.string.device_locked_desc),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = PureWhite.copy(alpha = 0.92f),
-                    textAlign = TextAlign.Center
+                    color = Color.White.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
             }
         }
@@ -404,62 +493,147 @@ private fun LockScreenContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Loan / Customer Summary Card (if bound)
-            if (customerName.isNotBlank() || loanId.isNotBlank() || emiAmount.isNotBlank()) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = PureWhite),
-                    border = BorderStroke(1.dp, Slate200),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "EMI Account Summary",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Slate900
-                        )
-                        HorizontalDivider(color = Slate200)
-                        if (customerName.isNotBlank()) {
-                            LockInfoRow("Customer", customerName)
-                        }
-                        if (tenantCode.isNotBlank()) {
-                            LockInfoRow("Retailer Code", tenantCode)
-                        }
-                        if (loanId.isNotBlank()) {
-                            LockInfoRow("Loan ID", loanId)
-                        }
-                        if (emiAmount.isNotBlank()) {
-                            LockInfoRow("Monthly EMI", "₹$emiAmount")
-                        }
-                    }
-                }
-            }
-
-            // Offline Master PIN Unlock Card
+            // 2. BharatQR UPI Payment Box
             Card(
-                colors = CardDefaults.cardColors(containerColor = PureWhite),
-                border = BorderStroke(1.dp, Slate200),
-                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(20.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.Key, contentDescription = null, tint = Red600)
+                        Icon(
+                            imageVector = Icons.Rounded.QrCode,
+                            contentDescription = null,
+                            tint = vividRed,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Text(
-                            text = "Retailer / Offline Unlock",
-                            style = MaterialTheme.typography.titleMedium
+                            text = "SCAN & PAY TO AUTO-UNLOCK",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = Slate900,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(190.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .padding(4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        qrBitmap?.let { bmp ->
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "EMI UPI BharatQR Code",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } ?: run {
+                            Icon(
+                                imageVector = Icons.Rounded.Payment,
+                                contentDescription = null,
+                                tint = Slate500,
+                                modifier = Modifier.size(64.dp)
+                            )
+                        }
+                    }
+
+                    if (emiAmount.isNotBlank()) {
+                        Surface(
+                            color = Color(0xFFFEF2F2),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, Color(0xFFFCA5A5))
+                        ) {
+                            Text(
+                                text = "Amount Due: ₹$emiAmount",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                color = Color(0xFFB91C1C),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "⚡ Payment hote hi phone 3 second me auto-unlock ho jayega",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF15803D),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // 3. Customer & Loan Details Card
+            if (customerName.isNotBlank() || loanId.isNotBlank() || emiAmount.isNotBlank()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.96f)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Account Information",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Slate900
+                        )
+                        HorizontalDivider(color = Slate200)
+
+                        if (customerName.isNotBlank()) {
+                            RedLockInfoRow("Customer Name", customerName)
+                        }
+                        if (tenantCode.isNotBlank()) {
+                            RedLockInfoRow("Retailer / Shop Code", tenantCode)
+                        }
+                        if (loanId.isNotBlank()) {
+                            RedLockInfoRow("Finance Loan ID", loanId)
+                        }
+                        if (emiAmount.isNotBlank()) {
+                            RedLockInfoRow("Monthly EMI", "₹$emiAmount")
+                        }
+                    }
+                }
+            }
+
+            // 4. Retailer Offline PIN Unlock Box
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.96f)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Key, contentDescription = null, tint = vividRed)
+                        Text(
+                            text = "Offline Retailer Unlock PIN",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Slate900
                         )
                     }
 
@@ -474,56 +648,75 @@ private fun LockScreenContent(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         isError = pinError != null,
-                        supportingText = pinError?.let { { Text(it) } },
+                        supportingText = pinError?.let { { Text(it, color = vividRed) } },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = vividRed,
+                            unfocusedBorderColor = Slate200
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Button(
                         onClick = {
                             if (!onAttemptUnlock(pinInput)) {
-                                pinError = "Invalid PIN. Please contact your retailer."
+                                pinError = "Galat PIN. Kripya apne shopkeeper se contact karein."
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Slate900),
+                        colors = ButtonDefaults.buttonColors(containerColor = vividRed),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .height(50.dp)
                     ) {
-                        Text(stringResource(R.string.unlock_btn))
+                        Text(
+                            text = stringResource(R.string.unlock_btn),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = Color.White
+                        )
                     }
                 }
             }
 
-            // Emergency & Helpline Actions
+            // 5. Emergency 112 & Helpline Action Buttons
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedButton(
+                Button(
                     onClick = onEmergencyCall,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Red50,
-                        contentColor = Red600
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF450A0A),
+                        contentColor = Color.White
                     ),
-                    border = BorderStroke(1.dp, Red600.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, Color(0xFFDC2626)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(50.dp)
                 ) {
-                    Icon(Icons.Rounded.Emergency, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Emergency, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color(0xFFEF4444))
                     Spacer(Modifier.width(6.dp))
-                    Text("112 SOS")
+                    Text("112 SOS", fontWeight = FontWeight.Bold)
                 }
 
-                OutlinedButton(
+                Button(
                     onClick = onSupportCall,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White.copy(alpha = 0.15f),
+                        contentColor = Color.White
+                    ),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(50.dp)
                 ) {
-                    Icon(Icons.Rounded.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.SupportAgent, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
                     Spacer(Modifier.width(6.dp))
-                    Text("HELPLINE")
+                    Text("HELPLINE", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -531,12 +724,12 @@ private fun LockScreenContent(
 }
 
 @Composable
-private fun LockInfoRow(label: String, value: String) {
+private fun RedLockInfoRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, color = Slate500)
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        Text(text = value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Slate900)
     }
 }

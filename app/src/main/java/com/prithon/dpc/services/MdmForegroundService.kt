@@ -65,8 +65,9 @@ class MdmForegroundService : Service() {
         private const val NOTIFICATION_ID = 1001
 
         // Enterprise Multi-Gateway Endpoints (Cloud Public HTTPS + Local Fallbacks)
-        const val CLOUD_SERVER_URL = "https://prithon-mdm-backend.onrender.com"
-        const val DEFAULT_SERVER_URL = "https://prithon-mdm-backend.onrender.com"
+        const val CLOUD_SERVER_URL = "https://alhaj-mdm.onrender.com"
+        const val DEFAULT_SERVER_URL = "https://alhaj-mdm.onrender.com"
+        const val LEGACY_CLOUD_SERVER_URL = "https://prithon-mdm-backend.onrender.com"
         const val LOCAL_WIFI_SERVER_URL = "http://192.168.1.3:4000"
         const val USB_LOCAL_SERVER_URL = "http://127.0.0.1:4000"
         const val ACTION_REMOTE_UNLOCK = "com.prithon.dpc.ACTION_REMOTE_UNLOCK"
@@ -84,6 +85,7 @@ class MdmForegroundService : Service() {
         }
         if (!list.contains(LOCAL_WIFI_SERVER_URL)) list.add(LOCAL_WIFI_SERVER_URL)
         if (!list.contains(CLOUD_SERVER_URL)) list.add(CLOUD_SERVER_URL)
+        if (!list.contains(LEGACY_CLOUD_SERVER_URL)) list.add(LEGACY_CLOUD_SERVER_URL)
         if (!list.contains(USB_LOCAL_SERVER_URL)) list.add(USB_LOCAL_SERVER_URL)
         return list
     }
