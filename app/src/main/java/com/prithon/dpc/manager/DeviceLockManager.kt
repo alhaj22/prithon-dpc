@@ -75,6 +75,15 @@ class DeviceLockManager(private val context: Context) {
         val isAdmin = isDeviceAdmin()
         Log.i(TAG, "Initiating direct lockDevice... isDeviceOwner=$isOwner, isDeviceAdmin=$isAdmin")
 
+        // 0. Purge any legacy overlay view so pure Compose LockActivity is visible
+        try {
+            if (overlayView != null) {
+                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(overlayView)
+                overlayView = null
+            }
+        } catch (_: Exception) {}
+
         // 1. Wake the display so lock screen is visible immediately
         try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -107,12 +116,7 @@ class DeviceLockManager(private val context: Context) {
             }
         }
 
-        // 3. Show System Overlay Window on Main UI Thread (Overlays over ANY app instantly)
-        Handler(Looper.getMainLooper()).post {
-            showSystemOverlay()
-        }
-
-        // 4. Launch Kiosk Lock Activity directly
+        // 3. Launch Pure Compose Kiosk Lock Activity (Second/Third Page UI - User Preferred)
         try {
             val lockIntent = Intent(context, LockActivity::class.java).apply {
                 addFlags(
@@ -123,12 +127,12 @@ class DeviceLockManager(private val context: Context) {
                 )
             }
             context.startActivity(lockIntent)
-            Log.i(TAG, "startActivity(LockActivity) invoked directly.")
+            Log.i(TAG, "startActivity(LockActivity) invoked directly without system overlay.")
         } catch (e: Exception) {
             Log.e(TAG, "startActivity failed, falling back to full-screen intent", e)
         }
 
-        // 5. Fallback Fullscreen Intent via High-Priority Emergency Notification
+        // 4. Fallback Fullscreen Intent via High-Priority Emergency Notification
         launchFullScreenLockNotification()
     }
 
