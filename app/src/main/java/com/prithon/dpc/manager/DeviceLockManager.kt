@@ -20,6 +20,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.prithon.dpc.R
@@ -180,6 +181,22 @@ class DeviceLockManager(private val context: Context) {
             val btnUnlock = view.findViewById<Button>(R.id.btnUnlock)
             val btnEmergency = view.findViewById<Button>(R.id.btnEmergency)
             val btnSupport = view.findViewById<Button>(R.id.btnSupport)
+            val ivQr = view.findViewById<ImageView>(R.id.ivQrCode)
+
+            // Dynamically generate QR code in overlay
+            try {
+                val prefs = context.getSharedPreferences("prithon_customer_prefs", Context.MODE_PRIVATE)
+                val loanId = prefs.getString("loan_id", "") ?: ""
+                val emiAmount = prefs.getString("emi_amount", "") ?: "500"
+                val upiAmount = emiAmount.filter { it.isDigit() || it == '.' }.ifBlank { "500" }
+                val upiPayload = "upi://pay?pa=paytmqr2810050501011@paytm&pn=Prithon%20Tech&am=$upiAmount&cu=INR&tn=EMI%20Loan%20$loanId"
+                val qrBmp = com.prithon.dpc.util.QrCodeGenerator.generateQrBitmap(upiPayload, 480)
+                if (qrBmp != null) {
+                    ivQr?.setImageBitmap(qrBmp)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed generating QR in overlay: ${e.message}")
+            }
 
             btnUnlock?.setOnClickListener {
                 val pin = etPin?.text?.toString()?.trim() ?: ""
